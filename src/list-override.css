@@ -1,0 +1,17 @@
+
+/* Product library list mode */
+.product-grid.product-list-view { grid-template-columns: 1fr; }
+.product-list-view .product-card { display: grid; grid-template-columns: 205px 1fr; }
+.product-list-view .product-image-wrap { height: 100%; min-height: 150px; }
+.product-list-view .product-card-body { display: flex; flex-direction: column; justify-content: center; padding: 19px 22px; }
+.product-list-view .product-card p { max-width: 520px; }
+.product-list-view .product-numbers { max-width: 520px; }
+@media (max-width: 820px) {
+  .product-grid.product-list-view { grid-template-columns: 1fr; }
+  .product-list-view .product-card { grid-template-columns: 135px 1fr; }
+  .product-list-view .product-image-wrap { min-height: 160px; }
+}
+@media (max-width: 460px) {
+  .product-list-view .product-card { display: block; }
+  .product-list-view .product-image-wrap { height: 165px; min-height: 0; }
+}

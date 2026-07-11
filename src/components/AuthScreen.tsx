@@ -2,6 +2,18 @@ import { useState } from 'react'
 import { ArrowRight, Check, Eye, EyeOff, KeyRound, Mail, Sparkles } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 
+async function withTimeout<T>(promise: Promise<T>, milliseconds: number) {
+  let timeoutId: number | undefined
+  const timeout = new Promise<T>((_, reject) => {
+    timeoutId = window.setTimeout(() => reject(new Error('The request is taking longer than expected. Check your Supabase connection and try again.')), milliseconds)
+  })
+  try {
+    return await Promise.race([promise, timeout])
+  } finally {
+    if (timeoutId) window.clearTimeout(timeoutId)
+  }
+}
+
 export default function AuthScreen() {
   const [mode, setMode] = useState<'signin' | 'signup'>('signin')
   const [email, setEmail] = useState('')
@@ -15,14 +27,20 @@ export default function AuthScreen() {
   const submit = async () => {
     if (!supabase) return
     setBusy(true); setError(''); setMessage('')
-    const result = forgot
-      ? await supabase.auth.resetPasswordForEmail(email, { redirectTo: `${window.location.origin}/reset-password` })
-      : mode === 'signin'
-        ? await supabase.auth.signInWithPassword({ email, password })
-        : await supabase.auth.signUp({ email, password, options: { data: { full_name: email.split('@')[0] } } })
-    setBusy(false)
-    if (result.error) setError(result.error.message)
-    else setMessage(forgot ? 'Check your inbox for a reset link.' : mode === 'signup' ? 'Check your inbox to confirm your account.' : '')
+    try {
+      const request = (forgot
+        ? supabase.auth.resetPasswordForEmail(email, { redirectTo: `${window.location.origin}/reset-password` })
+        : mode === 'signin'
+          ? supabase.auth.signInWithPassword({ email, password })
+          : supabase.auth.signUp({ email, password, options: { data: { full_name: email.split('@')[0] } } })) as Promise<{ error: { message: string } | null }>
+      const result = await withTimeout(request, 15000)
+      if (result.error) setError(result.error.message)
+      else setMessage(forgot ? 'Check your inbox for a reset link.' : mode === 'signup' ? 'Your workspace is ready.' : '')
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not connect to Supabase. Please try again.')
+    } finally {
+      setBusy(false)
+    }
   }
 
   const google = async () => {

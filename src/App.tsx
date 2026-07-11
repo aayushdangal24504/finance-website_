@@ -231,7 +231,10 @@ function App() {
 
   const addTransaction = async (transaction: Omit<Transaction, 'id'>) => {
     if (!demoMode && supabase) {
+      const { data: userResult } = await supabase.auth.getUser()
+      if (!userResult.user) { showSaved('Please sign in again'); return }
       const { data, error } = await supabase.from('loom_transactions').insert({
+        user_id: userResult.user.id,
         type: transaction.type,
         amount: transaction.amount,
         category_name: transaction.category,
@@ -240,7 +243,7 @@ function App() {
         payment_method: transaction.method,
         notes: transaction.notes,
       }).select().single()
-      if (error || !data) { showSaved('Could not save transaction'); return }
+      if (error || !data) { console.error('Could not save transaction', error); showSaved(error?.message ? `Could not save transaction: ${error.message}` : 'Could not save transaction'); return }
       setTransactions((current) => [{ ...transaction, id: data.id }, ...current])
     } else {
       setTransactions((current) => [{ ...transaction, id: uid('txn') }, ...current])
@@ -251,7 +254,7 @@ function App() {
   const deleteTransaction = async (id: string) => {
     if (!demoMode && supabase) {
       const { error } = await supabase.from('loom_transactions').delete().eq('id', id)
-      if (error) { showSaved('Could not delete transaction'); return }
+      if (error) { console.error('Could not delete transaction', error); showSaved(error.message ? `Could not delete transaction: ${error.message}` : 'Could not delete transaction'); return }
     }
     setTransactions((current) => current.filter((item) => item.id !== id))
     showSaved('Transaction removed')
@@ -259,7 +262,10 @@ function App() {
   const duplicateTransaction = async (item: Transaction) => {
     const duplicate = { ...item, description: `${item.description} · copy` }
     if (!demoMode && supabase) {
+      const { data: userResult } = await supabase.auth.getUser()
+      if (!userResult.user) { showSaved('Please sign in again'); return }
       const { data, error } = await supabase.from('loom_transactions').insert({
+        user_id: userResult.user.id,
         type: duplicate.type,
         amount: duplicate.amount,
         category_name: duplicate.category,
@@ -268,7 +274,7 @@ function App() {
         payment_method: duplicate.method,
         notes: duplicate.notes,
       }).select().single()
-      if (error || !data) { showSaved('Could not duplicate transaction'); return }
+      if (error || !data) { console.error('Could not duplicate transaction', error); showSaved(error?.message ? `Could not duplicate transaction: ${error.message}` : 'Could not duplicate transaction'); return }
       setTransactions((current) => [{ ...duplicate, id: data.id }, ...current])
     } else {
       setTransactions((current) => [{ ...duplicate, id: uid('txn') }, ...current])
@@ -278,7 +284,7 @@ function App() {
   const deleteProduct = async (id: string) => {
     if (!demoMode && supabase) {
       const { error } = await supabase.from('loom_products').delete().eq('id', id)
-      if (error) { showSaved('Could not delete product'); return }
+      if (error) { console.error('Could not delete product', error); showSaved(error.message ? `Could not delete product: ${error.message}` : 'Could not delete product'); return }
     }
     setProducts((current) => current.filter((item) => item.id !== id))
     showSaved('Product removed')
@@ -299,7 +305,7 @@ function App() {
         selling_price: duplicate.price,
         total_cost: duplicate.cost,
       }).select().single()
-      if (error || !data) { showSaved('Could not duplicate product'); return }
+      if (error || !data) { console.error('Could not duplicate product', error); showSaved(error?.message ? `Could not duplicate product: ${error.message}` : 'Could not duplicate product'); return }
       if (duplicate.materials.length) await supabase.from('loom_product_materials').insert(duplicate.materials.map((material, index) => ({ user_id: userResult.user!.id, product_id: data.id, name: material.name, quantity: material.quantity, cost: material.cost, sort_order: index })))
       setProducts((current) => [{ ...duplicate, id: data.id }, ...current])
     } else {
@@ -340,7 +346,7 @@ function App() {
         selling_price: calculatorTotals.sellingPrice,
         total_cost: calculatorTotals.totalCost,
       }).select().single()
-      if (error || !data) { showSaved('Could not save product'); return }
+      if (error || !data) { console.error('Could not save product', error); showSaved(error?.message ? `Could not save product: ${error.message}` : 'Could not save product'); return }
       const materialRows = calculator.materials.map((material, index) => ({ user_id: userResult.user!.id, product_id: data.id, name: material.name, quantity: material.quantity, cost: material.cost, sort_order: index }))
       if (materialRows.length) await supabase.from('loom_product_materials').insert(materialRows)
       setProducts((current) => [{ ...nextProduct, id: data.id }, ...current])

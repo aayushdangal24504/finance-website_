@@ -77,9 +77,10 @@ import {
   YAxis,
 } from 'recharts'
 import type { LucideIcon } from 'lucide-react'
-import { chartData, demoProducts, demoTransactions, expenseBreakdown } from './data/demo'
+import { demoProducts, demoTransactions } from './data/demo'
+import { dailyPerformance, dateRangeLabel, expenseBreakdown, filterTransactions, largestTransaction, presetDateRange, productProfitData, sumTransactions, type DateRange } from './lib/analytics'
 import { formatCompactCurrency, formatCurrency, formatDate, formatTime, readStorage, roundPrice, uid } from './lib/utils'
-import type { CalculatorState, Material, OtherCost, Product, Transaction, TransactionType, View } from './types'
+import type { CalculatorState, Material, OtherCost, Product, Transaction, TransactionType, View, WorkspaceSettings } from './types'
 import { supabase } from './lib/supabase'
 
 const navItems: Array<{ label: View; icon: LucideIcon; badge?: string }> = [
@@ -113,6 +114,7 @@ const fadeUp = {
 // Demo data is strictly a local preview fallback. The moment Supabase is configured,
 // the app starts empty and loads only the signed-in user's rows.
 const demoMode = import.meta.env.DEV && !supabase
+const defaultWorkspaceSettings: WorkspaceSettings = { hourlyRate: 500, defaultMargin: 57, rounding: '50', currency: 'NPR', notifications: true }
 
 function App() {
   const [activeView, setActiveView] = useState<View>('Dashboard')
@@ -123,7 +125,9 @@ function App() {
   const [showTransactionModal, setShowTransactionModal] = useState<TransactionType | null>(null)
   const [showToast, setShowToast] = useState('')
   const [globalSearch, setGlobalSearch] = useState('')
-  const [calculator, setCalculator] = useState<CalculatorState>({
+  const [dateRange, setDateRange] = useState<DateRange>({ from: '', to: '' })
+  const [settings, setSettings] = useState<WorkspaceSettings>(() => demoMode ? readStorage('loom.settings', defaultWorkspaceSettings) : defaultWorkspaceSettings)
+  const [calculator, setCalculator] = useState<CalculatorState>(() => ({
     name: 'Sunset Bloom Bouquet',
     category: 'Bouquets',
     materials: [
@@ -133,15 +137,15 @@ function App() {
     ],
     laborHours: 2,
     laborMinutes: 15,
-    hourlyRate: 500,
+    hourlyRate: settings.hourlyRate,
     otherCosts: [
       { id: 'c-a', name: 'Packaging', cost: 120 },
       { id: 'c-b', name: 'Delivery buffer', cost: 80 },
     ],
-    margin: 57,
+    margin: settings.defaultMargin,
     units: 25,
-    rounding: '50',
-  })
+    rounding: settings.rounding,
+  }))
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -159,9 +163,10 @@ function App() {
     if (demoMode || !client) return
     let active = true
     const loadWorkspace = async () => {
-      const [transactionResult, productResult] = await Promise.all([
+      const [transactionResult, productResult, settingsResult] = await Promise.all([
         client.from('loom_transactions').select('*').order('transaction_date', { ascending: false }),
         client.from('loom_products').select('*, loom_product_materials(*)').order('created_at', { ascending: false }),
+        client.from('loom_settings').select('*').maybeSingle(),
       ])
       if (!active) return
       if (transactionResult.error || productResult.error) {
@@ -179,6 +184,15 @@ function App() {
         method: row.payment_method,
         notes: row.notes,
       })))
+      if (!settingsResult.error && settingsResult.data) {
+        setSettings({
+          hourlyRate: Number(settingsResult.data.hourly_rate ?? defaultWorkspaceSettings.hourlyRate),
+          defaultMargin: Number(settingsResult.data.default_margin ?? defaultWorkspaceSettings.defaultMargin),
+          rounding: settingsResult.data.price_rounding ?? defaultWorkspaceSettings.rounding,
+          currency: settingsResult.data.currency ?? defaultWorkspaceSettings.currency,
+          notifications: Boolean(settingsResult.data.notifications_enabled ?? defaultWorkspaceSettings.notifications),
+        })
+      }
       setProducts((productResult.data ?? []).map((row) => ({
         id: row.id,
         name: row.name,
@@ -204,6 +218,10 @@ function App() {
   }, [])
 
   useEffect(() => {
+    setCalculator((current) => ({ ...current, hourlyRate: settings.hourlyRate, margin: settings.defaultMargin, rounding: settings.rounding }))
+  }, [settings.defaultMargin, settings.hourlyRate, settings.rounding])
+
+  useEffect(() => {
     if (demoMode) window.localStorage.setItem('loom.transactions', JSON.stringify(transactions))
   }, [transactions])
 
@@ -212,13 +230,18 @@ function App() {
   }, [products])
 
   useEffect(() => {
+    if (demoMode) window.localStorage.setItem('loom.settings', JSON.stringify(settings))
+  }, [settings])
+
+  useEffect(() => {
     if (!showToast) return
     const timer = window.setTimeout(() => setShowToast(''), 3000)
     return () => window.clearTimeout(timer)
   }, [showToast])
 
-  const income = useMemo(() => transactions.filter((t) => t.type === 'income').reduce((total, t) => total + t.amount, 0), [transactions])
-  const expenses = useMemo(() => transactions.filter((t) => t.type === 'expense').reduce((total, t) => total + t.amount, 0), [transactions])
+  const rangeTransactions = useMemo(() => filterTransactions(transactions, dateRange), [dateRange, transactions])
+  const income = useMemo(() => sumTransactions(rangeTransactions, 'income'), [rangeTransactions])
+  const expenses = useMemo(() => sumTransactions(rangeTransactions, 'expense'), [rangeTransactions])
   const profit = income - expenses
 
   const updateCalculator = (patch: Partial<CalculatorState>) => setCalculator((current) => ({ ...current, ...patch }))
@@ -228,6 +251,16 @@ function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
   const showSaved = (message: string) => setShowToast(message)
+  const updateSettings = (patch: Partial<WorkspaceSettings>) => setSettings((current) => ({ ...current, ...patch }))
+  const saveSettings = async () => {
+    if (!demoMode && supabase) {
+      const { data: userResult } = await supabase.auth.getUser()
+      if (!userResult.user) { showSaved('Please sign in again'); return }
+      const { error } = await supabase.from('loom_settings').upsert({ user_id: userResult.user.id, hourly_rate: settings.hourlyRate, default_margin: settings.defaultMargin, price_rounding: settings.rounding, currency: settings.currency, notifications_enabled: settings.notifications }, { onConflict: 'user_id' })
+      if (error) { console.error('Could not save settings', error); showSaved(error.message ? `Could not save settings: ${error.message}` : 'Could not save settings'); return }
+    }
+    showSaved('Settings saved')
+  }
 
   const addTransaction = async (transaction: Omit<Transaction, 'id'>) => {
     if (!demoMode && supabase) {
@@ -400,14 +433,14 @@ function App() {
         <TopBar activeView={activeView} search={globalSearch} setSearch={setGlobalSearch} goTo={goTo} transactions={transactions} products={products} />
         <AnimatePresence mode="wait">
           <motion.div key={activeView} initial="hidden" animate="show" variants={{ show: { transition: { staggerChildren: 0.055 } } }}>
-            {activeView === 'Dashboard' && <Dashboard income={income} expenses={expenses} profit={profit} goTo={goTo} transactions={transactions} products={products} />}
+            {activeView === 'Dashboard' && <Dashboard income={income} expenses={expenses} profit={profit} goTo={goTo} transactions={transactions} products={products} dateRange={dateRange} setDateRange={setDateRange} />}
             {activeView === 'Income' && <TransactionsPage type="income" transactions={transactions} setType={setShowTransactionModal} onDelete={deleteTransaction} onDuplicate={duplicateTransaction} />}
             {activeView === 'Expenses' && <TransactionsPage type="expense" transactions={transactions} setType={setShowTransactionModal} onDelete={deleteTransaction} onDuplicate={duplicateTransaction} />}
             {activeView === 'Products' && <ProductsPage products={products} goTo={goTo} onDelete={deleteProduct} onDuplicate={duplicateProduct} />}
             {activeView === 'Calculator' && <CalculatorPage {...calculatorContext} />}
-            {activeView === 'Reports' && <ReportsPage income={income} expenses={expenses} />}
+            {activeView === 'Reports' && <ReportsPage transactions={transactions} products={products} dateRange={dateRange} setDateRange={setDateRange} />}
             {activeView === 'Transactions' && <TimelinePage transactions={transactions} onDelete={deleteTransaction} />}
-            {activeView === 'Settings' && <SettingsPage showSaved={showSaved} />}
+            {activeView === 'Settings' && <SettingsPage settings={settings} updateSettings={updateSettings} saveSettings={saveSettings} showSaved={showSaved} />}
           </motion.div>
         </AnimatePresence>
       </main>
@@ -472,24 +505,45 @@ function Button({ children, onClick, variant = 'primary', icon: Icon, type = 'bu
   return <button type={type} disabled={disabled} className={`button button-${variant} ${className}`} onClick={onClick}>{Icon && <Icon size={16} />}{children}</button>
 }
 
-function Dashboard({ income, expenses, profit, goTo, transactions, products }: { income: number; expenses: number; profit: number; goTo: (view: View) => void; transactions: Transaction[]; products: Product[] }) {
+function DateRangePicker({ value, onChange }: { value: DateRange; onChange: (range: DateRange) => void }) {
+  const [open, setOpen] = useState(false)
+  const [from, setFrom] = useState(value.from)
+  const [to, setTo] = useState(value.to)
+  useEffect(() => { setFrom(value.from); setTo(value.to) }, [value.from, value.to])
+  const applyCustom = () => {
+    if (!from && !to) { onChange({ from: '', to: '' }); setOpen(false); return }
+    if (from && to && from > to) { onChange({ from: to, to: from }) } else onChange({ from, to })
+    setOpen(false)
+  }
+  return <div className="date-picker-wrap"><button className="date-control" onClick={() => setOpen(!open)}><CalendarDays size={15} /> {dateRangeLabel(value)} <ChevronDown size={14} /></button>{open && <div className="date-popover"><div className="date-popover-title">Filter your numbers</div><div className="date-presets">{['All time', 'Today', 'This week', 'This month', 'This year'].map((preset) => <button key={preset} className={dateRangeLabel(value) === dateRangeLabel(presetDateRange(preset)) ? 'active' : ''} onClick={() => { onChange(presetDateRange(preset)); setOpen(false) }}>{preset}</button>)}</div><div className="date-custom-label">Custom range</div><div className="date-custom-fields"><label><span>From</span><input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label><label><span>To</span><input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label></div><div className="date-popover-actions"><button onClick={() => { setFrom(''); setTo(''); onChange({ from: '', to: '' }); setOpen(false) }}>Clear</button><button className="apply-date" onClick={applyCustom}>Apply range <Check size={13} /></button></div></div>}</div>
+}
+
+function ChartEmpty({ message }: { message: string }) { return <div className="chart-empty"><CalendarDays size={17} /><span>{message}</span></div> }
+
+function Dashboard({ income, expenses, profit, goTo, transactions, products, dateRange, setDateRange }: { income: number; expenses: number; profit: number; goTo: (view: View) => void; transactions: Transaction[]; products: Product[]; dateRange: DateRange; setDateRange: (range: DateRange) => void }) {
+  const performanceData = dailyPerformance(transactions, dateRange)
+  const scopedTransactions = filterTransactions(transactions, dateRange).sort((a, b) => b.date.localeCompare(a.date))
+  const largestIncome = largestTransaction(scopedTransactions, 'income')
+  const largestExpense = largestTransaction(scopedTransactions, 'expense')
+  const topProduct = [...products].sort((a, b) => b.profit - a.profit)[0]
+  const averageDailyProfit = performanceData.length ? Math.round(profit / performanceData.length) : 0
   return <div className="page dashboard-page">
-    <PageHeader eyebrow="Thursday, 17 April 2025" title="Good morning, Sienna" description="A clear view of your studio, one small win at a time." action={<Button icon={Plus} onClick={() => goTo('Calculator')}>New product</Button>}>
-      <button className="date-control"><CalendarDays size={15} /> Apr 11 — Apr 17 <ChevronDown size={14} /></button>
+    <PageHeader eyebrow="Your studio, live" title="Good morning, Sienna" description="A clear view of your studio, one small win at a time." action={<Button icon={Plus} onClick={() => goTo('Calculator')}>New product</Button>}>
+      <DateRangePicker value={dateRange} onChange={setDateRange} />
     </PageHeader>
-    <motion.div variants={fadeUp} className="insight-banner"><div className="insight-orb"><Sparkles size={18} /></div><div><strong>Your studio is having a good week.</strong><span>Profit is up <b>18.4%</b> compared to last week. Keep the rhythm going.</span></div><button onClick={() => goTo('Reports')}>See report <ArrowRight size={15} /></button></motion.div>
+    <motion.div variants={fadeUp} className="insight-banner"><div className="insight-orb"><Sparkles size={18} /></div><div><strong>{performanceData.length ? 'Your numbers are up to date.' : 'Your studio is ready for its first movement.'}</strong><span>{performanceData.length ? `${performanceData.length} day${performanceData.length === 1 ? '' : 's'} of activity in ${dateRangeLabel(dateRange)}.` : 'Add income or expenses to see your real performance here.'}</span></div><button onClick={() => goTo('Reports')}>See report <ArrowRight size={15} /></button></motion.div>
     <div className="metric-grid">
-      <MetricCard label="Net profit" value={profit} trend="18.4%" trendUp icon={WalletCards} accent="green" large subtext="vs. previous 7 days" />
-      <MetricCard label="Revenue" value={income} trend="12.8%" trendUp icon={TrendingUp} accent="blue" subtext="this week" />
-      <MetricCard label="Expenses" value={expenses} trend="4.6%" icon={TrendingDown} accent="red" subtext="this week" />
-      <MetricCard label="Avg. daily profit" value={Math.round(profit / 7)} trend="Rs. 1,240" icon={BarChart3} accent="amber" subtext="healthy baseline" />
+      <MetricCard label="Net profit" value={profit} trend={performanceData.length ? 'Live' : '—'} trendUp={profit >= 0} icon={WalletCards} accent="green" large subtext={dateRangeLabel(dateRange)} />
+      <MetricCard label="Revenue" value={income} trend={performanceData.length ? 'Live' : '—'} trendUp icon={TrendingUp} accent="blue" subtext={dateRangeLabel(dateRange)} />
+      <MetricCard label="Expenses" value={expenses} trend={performanceData.length ? 'Live' : '—'} icon={TrendingDown} accent="red" subtext={dateRangeLabel(dateRange)} />
+      <MetricCard label="Avg. daily profit" value={averageDailyProfit} trend={performanceData.length ? `${performanceData.length} days` : '—'} trendUp={averageDailyProfit >= 0} icon={BarChart3} accent="amber" subtext="based on activity" />
     </div>
     <div className="content-grid dashboard-content-grid">
-      <motion.section variants={fadeUp} className="panel performance-panel"><div className="panel-head"><div><div className="panel-kicker">Performance</div><h2>Money in motion</h2><span className="panel-subtitle">Your business at a glance</span></div><div className="segmented"><button className="selected">7 days</button><button>30 days</button><button>3 months</button></div></div><div className="performance-legend"><span><i className="legend-dot legend-income" />Income</span><span><i className="legend-dot legend-expense" />Expenses</span><strong>Rs. 28,760 <small>net</small></strong></div><div className="chart-wrap performance-chart"><ResponsiveContainer width="100%" height="100%"><AreaChart data={chartData} margin={{ top: 16, right: 3, left: -18, bottom: 0 }}><defs><linearGradient id="profitFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#64d6b5" stopOpacity={0.32} /><stop offset="100%" stopColor="#64d6b5" stopOpacity={0} /></linearGradient><linearGradient id="incomeFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#6da7ff" stopOpacity={0.18} /><stop offset="100%" stopColor="#6da7ff" stopOpacity={0} /></linearGradient></defs><CartesianGrid vertical={false} stroke="#27303b" strokeDasharray="3 5" /><XAxis dataKey="name" tick={{ fill: '#7f8a99', fontSize: 11 }} axisLine={false} tickLine={false} /><YAxis tick={{ fill: '#7f8a99', fontSize: 10 }} axisLine={false} tickLine={false} tickFormatter={(v) => v === 0 ? '0' : `${v / 1000}k`} /><Tooltip content={<ChartTooltip />} /><Area type="monotone" dataKey="income" stroke="#6da7ff" strokeWidth={2} fill="url(#incomeFill)" animationDuration={1000} /><Area type="monotone" dataKey="profit" stroke="#64d6b5" strokeWidth={2.5} fill="url(#profitFill)" animationDuration={1200} /></AreaChart></ResponsiveContainer></div></motion.section>
-      <motion.section variants={fadeUp} className="panel quick-panel"><div className="panel-head"><div><div className="panel-kicker">At a glance</div><h2>Studio pulse</h2></div><Sparkles className="panel-sparkle" size={18} /></div><div className="pulse-list"><PulseItem label="Best seller" value="Sunset Bloom" detail="12 sold this month" icon={ShoppingBag} tone="purple" /><PulseItem label="Top income" value="Nimble Studio" detail="Rs. 7,800 order" icon={ArrowDownLeft} tone="blue" /><PulseItem label="Largest expense" value="Materials" detail="Rs. 4,820 this month" icon={Boxes} tone="red" /></div><button className="text-button" onClick={() => goTo('Reports')}>View full breakdown <ArrowRight size={15} /></button></motion.section>
+      <motion.section variants={fadeUp} className="panel performance-panel"><div className="panel-head"><div><div className="panel-kicker">Performance</div><h2>Money in motion</h2><span className="panel-subtitle">Income, expenses and profit from your records</span></div><div className="segmented"><button className="selected">{dateRangeLabel(dateRange)}</button></div></div><div className="performance-legend"><span><i className="legend-dot legend-income" />Income</span><span><i className="legend-dot legend-expense" />Expenses</span><strong>{formatCurrency(profit)} <small>net</small></strong></div><div className="chart-wrap performance-chart">{performanceData.length ? <ResponsiveContainer width="100%" height="100%"><AreaChart data={performanceData} margin={{ top: 16, right: 3, left: -18, bottom: 0 }}><defs><linearGradient id="profitFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#64d6b5" stopOpacity={0.32} /><stop offset="100%" stopColor="#64d6b5" stopOpacity={0} /></linearGradient><linearGradient id="incomeFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#6da7ff" stopOpacity={0.18} /><stop offset="100%" stopColor="#6da7ff" stopOpacity={0} /></linearGradient></defs><CartesianGrid vertical={false} stroke="#27303b" strokeDasharray="3 5" /><XAxis dataKey="name" tick={{ fill: '#7f8a99', fontSize: 11 }} axisLine={false} tickLine={false} /><YAxis tick={{ fill: '#7f8a99', fontSize: 10 }} axisLine={false} tickLine={false} tickFormatter={(v) => v === 0 ? '0' : `${v / 1000}k`} /><Tooltip content={<ChartTooltip />} /><Area type="monotone" dataKey="income" name="Income" stroke="#6da7ff" strokeWidth={2} fill="url(#incomeFill)" animationDuration={1000} /><Area type="monotone" dataKey="profit" name="Profit" stroke="#64d6b5" strokeWidth={2.5} fill="url(#profitFill)" animationDuration={1200} /></AreaChart></ResponsiveContainer> : <ChartEmpty message="Add a transaction to see your performance chart." />}</div></motion.section>
+      <motion.section variants={fadeUp} className="panel quick-panel"><div className="panel-head"><div><div className="panel-kicker">From your data</div><h2>Studio pulse</h2></div><Sparkles className="panel-sparkle" size={18} /></div><div className="pulse-list"><PulseItem label="Top product" value={topProduct?.name ?? 'No products yet'} detail={topProduct ? `${formatCurrency(topProduct.profit)} profit per item` : 'Create a product to see it here'} icon={ShoppingBag} tone="purple" /><PulseItem label="Largest income" value={largestIncome?.description ?? 'No income yet'} detail={largestIncome ? formatCurrency(largestIncome.amount) : 'Add income to see it here'} icon={ArrowDownLeft} tone="blue" /><PulseItem label="Largest expense" value={largestExpense?.category ?? 'No expenses yet'} detail={largestExpense ? formatCurrency(largestExpense.amount) : 'Add expenses to see it here'} icon={Boxes} tone="red" /></div><button className="text-button" onClick={() => goTo('Reports')}>View full breakdown <ArrowRight size={15} /></button></motion.section>
     </div>
     <div className="content-grid lower-dashboard-grid">
-      <motion.section variants={fadeUp} className="panel activity-panel"><div className="panel-head"><div><div className="panel-kicker">Recent activity</div><h2>Latest movements</h2></div><button className="text-button" onClick={() => goTo('Transactions')}>View all <ArrowRight size={15} /></button></div><div className="activity-list">{transactions.slice(0, 5).map((transaction) => <ActivityRow key={transaction.id} transaction={transaction} />)}</div></motion.section>
+      <motion.section variants={fadeUp} className="panel activity-panel"><div className="panel-head"><div><div className="panel-kicker">Recent activity</div><h2>Latest movements</h2></div><button className="text-button" onClick={() => goTo('Transactions')}>View all <ArrowRight size={15} /></button></div><div className="activity-list">{scopedTransactions.slice(0, 5).map((transaction) => <ActivityRow key={transaction.id} transaction={transaction} />)}{!scopedTransactions.length && <ChartEmpty message="No transactions in this date range." />}</div></motion.section>
       <motion.section variants={fadeUp} className="panel pricing-prompt"><div className="pricing-prompt-glow" /><div className="panel-kicker">Price studio</div><h2>Turn a making moment into a confident price.</h2><p>Build your next product with materials, time and the margin you deserve.</p><Button variant="secondary" icon={SlidersHorizontal} onClick={() => goTo('Calculator')}>Open calculator</Button><div className="prompt-meta"><span><CheckCircle2 size={14} />Live calculations</span><span><CheckCircle2 size={14} />Smart rounding</span></div></motion.section>
     </div>
   </div>
@@ -515,13 +569,14 @@ function ChartTooltip({ active, payload, label }: { active?: boolean; payload?: 
 
 function TransactionsPage({ type, transactions, setType, onDelete, onDuplicate }: { type: TransactionType; transactions: Transaction[]; setType: (type: TransactionType) => void; onDelete: (id: string) => void; onDuplicate: (item: Transaction) => void }) {
   const [query, setQuery] = useState('')
-  const [range, setRange] = useState('This month')
-  const [category, setCategory] = useState('All categories')
-  const visible = useMemo(() => transactions.filter((item) => item.type === type && `${item.description} ${item.category} ${item.notes ?? ''}`.toLowerCase().includes(query.toLowerCase()) && (category === 'All categories' || item.category === category)), [category, query, transactions, type])
+  const [range, setRange] = useState('All time')
+  const selectedRange = presetDateRange(range)
+  const visible = useMemo(() => filterTransactions(transactions, selectedRange).filter((item) => item.type === type && `${item.description} ${item.category} ${item.notes ?? ''}`.toLowerCase().includes(query.toLowerCase())), [query, selectedRange, transactions, type])
+  const sparklineData = dailyPerformance(transactions, selectedRange).map((item) => ({ v: type === 'income' ? item.income : item.expense }))
   const total = visible.reduce((sum, item) => sum + item.amount, 0)
   const title = type === 'income' ? 'Income' : 'Expenses'
   return <div className="page"><PageHeader eyebrow="Your money, clearly" title={title} description={type === 'income' ? 'Every sale, order and good thing coming in.' : 'The cost of making your best work.'} action={<Button icon={Plus} onClick={() => setType(type)}>Add {type}</Button>} />
-    <motion.div variants={fadeUp} className={`summary-strip ${type === 'income' ? 'summary-blue' : 'summary-red'}`}><div><span>{type === 'income' ? 'Total income' : 'Total expenses'} <span className="period-dot">·</span> {range}</span><strong>{formatCurrency(total)}</strong></div><div className="summary-stat"><span>{visible.length} entries</span><small>{type === 'income' ? 'up 12.8% this period' : 'down 4.6% this period'}</small></div><div className="summary-sparkline"><MiniSparkline up={type === 'income'} /></div></motion.div>
+    <motion.div variants={fadeUp} className={`summary-strip ${type === 'income' ? 'summary-blue' : 'summary-red'}`}><div><span>{type === 'income' ? 'Total income' : 'Total expenses'} <span className="period-dot">·</span> {range}</span><strong>{formatCurrency(total)}</strong></div><div className="summary-stat"><span>{visible.length} entries</span><small>{type === 'income' ? 'up 12.8% this period' : 'down 4.6% this period'}</small></div><div className="summary-sparkline"><MiniSparkline data={sparklineData} tone={type} /></div></motion.div>
     <motion.div variants={fadeUp} className="table-toolbar"><div className="search-control"><Search size={16} /><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={`Search ${title.toLowerCase()}...`} /></div><div className="chip-row"><Filter size={15} className="muted" />{['This month', 'Last month', 'All time'].map((item) => <button key={item} onClick={() => setRange(item)} className={`filter-chip ${range === item ? 'selected' : ''}`}>{item}</button>)}<button className="filter-chip filter-button"><SlidersHorizontal size={14} /> Filters <span className="filter-count">2</span></button></div></motion.div>
     <motion.section variants={fadeUp} className="panel transactions-table-panel"><div className="table-header"><span>Description</span><span>Category</span><span>Date</span><span>Payment</span><span>Amount</span><span /></div>{visible.length === 0 ? <EmptyState label={`No ${title.toLowerCase()} found`} /> : visible.map((transaction) => <TransactionRow key={transaction.id} transaction={transaction} onDelete={onDelete} onDuplicate={onDuplicate} />)}</motion.section>
   </div>
@@ -534,9 +589,9 @@ function TransactionRow({ transaction, onDelete, onDuplicate }: { transaction: T
   return <motion.div layout className="table-row"><div className="table-description"><div className={`table-row-icon ${isIncome ? 'income-icon' : 'expense-icon'}`}><CategoryIcon size={15} /></div><div><strong>{transaction.description}</strong><small>{transaction.notes || (isIncome ? 'Income received' : 'Business expense')}</small></div></div><span className="category-cell"><span className="category-dot" />{transaction.category}</span><span className="date-cell">{formatDate(transaction.date)}</span><span className="method-cell">{transaction.method || '—'}</span><strong className={`amount-cell ${isIncome ? 'income-amount' : 'expense-amount'}`}>{isIncome ? '+' : '−'}{formatCurrency(transaction.amount)}</strong><div className="row-actions"><button className="icon-button small-icon" onClick={() => setOpen(!open)}><MoreHorizontal size={16} /></button>{open && <div className="row-menu"><button onClick={() => onDuplicate(transaction)}><Copy size={14} /> Duplicate</button><button onClick={() => onDelete(transaction.id)} className="danger-text"><Trash2 size={14} /> Delete</button></div>}</div></motion.div>
 }
 
-function MiniSparkline({ up }: { up: boolean }) {
-  const data = up ? [{ v: 15 }, { v: 28 }, { v: 19 }, { v: 40 }, { v: 33 }, { v: 52 }, { v: 65 }] : [{ v: 48 }, { v: 44 }, { v: 51 }, { v: 37 }, { v: 42 }, { v: 27 }, { v: 30 }]
-  return <ResponsiveContainer width="100%" height="100%"><LineChart data={data}><Line type="monotone" dataKey="v" stroke={up ? '#71adff' : '#f17b8a'} strokeWidth={2.5} dot={false} /></LineChart></ResponsiveContainer>
+function MiniSparkline({ data, tone }: { data: Array<{ v: number }>; tone: TransactionType }) {
+  if (!data.length) return <div className="mini-empty">No data</div>
+  return <ResponsiveContainer width="100%" height="100%"><LineChart data={data}><Line type="monotone" dataKey="v" stroke={tone === 'income' ? '#71adff' : '#f17b8a'} strokeWidth={2.5} dot={false} /></LineChart></ResponsiveContainer>
 }
 
 function TransactionModal({ type, close, save }: { type: TransactionType; close: () => void; save: (transaction: Omit<Transaction, 'id'>) => void }) {
@@ -544,7 +599,7 @@ function TransactionModal({ type, close, save }: { type: TransactionType; close:
   const [description, setDescription] = useState('')
   const [category, setCategory] = useState(type === 'income' ? 'Order' : 'Materials')
   const [method, setMethod] = useState<Transaction['method']>('eSewa')
-  const [date, setDate] = useState('2025-04-17')
+  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10))
   const [notes, setNotes] = useState('')
   const [receiptName, setReceiptName] = useState('')
   const categories = type === 'income' ? ['Order', 'Service', 'Refund', 'Other'] : ['Materials', 'Shipping', 'Fuel', 'Packaging', 'Advertising', 'Electricity', 'Internet', 'Equipment', 'Rent', 'Other']
@@ -561,12 +616,13 @@ function ProductsPage({ products, goTo, onDelete, onDuplicate }: { products: Pro
   const [query, setQuery] = useState('')
   const [view, setView] = useState<'grid' | 'list'>('grid')
   const visible = products.filter((product) => `${product.name} ${product.category}`.toLowerCase().includes(query.toLowerCase()))
-  return <div className="page"><PageHeader eyebrow="Your little catalogue" title="Product library" description="Your products, their story, and the numbers behind them." action={<Button icon={Plus} onClick={() => goTo('Calculator')}>Create product</Button>} /><motion.div variants={fadeUp} className="library-stat-row"><div><span>Active products</span><strong>{products.length}</strong></div><div><span>Avg. margin</span><strong>{Math.round(products.reduce((sum, p) => sum + p.margin, 0) / products.length)}%</strong></div><div><span>Best performer</span><strong>Sunset Bloom</strong></div><div className="library-search"><Search size={16} /><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Find a product..." /></div><div className="view-toggle"><button className={view === 'grid' ? 'active' : ''} onClick={() => setView('grid')}><Grid2X2 size={16} /></button><button className={view === 'list' ? 'active' : ''} onClick={() => setView('list')}><List size={17} /></button></div></motion.div>{visible.length === 0 ? <EmptyState label="No products found" /> : <motion.div variants={fadeUp} className={`product-grid ${view === 'list' ? 'product-list-view' : ''}`}>{visible.map((product) => <ProductCard key={product.id} product={product} onDelete={onDelete} onDuplicate={onDuplicate} goTo={goTo} />)}</motion.div>}</div>
+  const bestProduct = [...products].sort((a, b) => b.profit - a.profit)[0]
+  return <div className="page"><PageHeader eyebrow="Your little catalogue" title="Product library" description="Your products, their story, and the numbers behind them." action={<Button icon={Plus} onClick={() => goTo('Calculator')}>Create product</Button>} /><motion.div variants={fadeUp} className="library-stat-row"><div><span>Active products</span><strong>{products.length}</strong></div><div><span>Avg. margin</span><strong>{products.length ? Math.round(products.reduce((sum, p) => sum + p.margin, 0) / products.length) : 0}%</strong></div><div><span>Best performer</span><strong>{bestProduct?.name ?? '—'}</strong></div><div className="library-search"><Search size={16} /><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Find a product..." /></div><div className="view-toggle"><button className={view === 'grid' ? 'active' : ''} onClick={() => setView('grid')}><Grid2X2 size={16} /></button><button className={view === 'list' ? 'active' : ''} onClick={() => setView('list')}><List size={17} /></button></div></motion.div>{visible.length === 0 ? <EmptyState label="No products found" /> : <motion.div variants={fadeUp} className={`product-grid ${view === 'list' ? 'product-list-view' : ''}`}>{visible.map((product) => <ProductCard key={product.id} product={product} onDelete={onDelete} onDuplicate={onDuplicate} goTo={goTo} />)}</motion.div>}</div>
 }
 
 function ProductCard({ product, onDelete, onDuplicate, goTo }: { product: Product; onDelete: (id: string) => void; onDuplicate: (product: Product) => void; goTo: (view: View) => void }) {
   const [menuOpen, setMenuOpen] = useState(false)
-  return <motion.article layout whileHover={{ y: -5 }} className="product-card"><div className="product-image-wrap"><img src={product.image} alt="" onError={(event) => { event.currentTarget.style.display = 'none' }} /><span className="product-category">{product.category}</span><button className="product-menu-button" onClick={() => setMenuOpen(!menuOpen)}><MoreHorizontal size={17} /></button>{menuOpen && <div className="row-menu product-menu"><button onClick={() => goTo('Calculator')}><Pencil size={14} /> Edit in studio</button><button onClick={() => onDuplicate(product)}><Copy size={14} /> Duplicate</button><button onClick={() => onDelete(product.id)} className="danger-text"><Trash2 size={14} /> Delete</button></div>}</div><div className="product-card-body"><div className="product-name-row"><h3>{product.name}</h3><span className="margin-pill">{product.margin}%</span></div><p>{product.description}</p><div className="product-numbers"><div><span>Price</span><strong>{formatCurrency(product.price)}</strong></div><div><span>Cost</span><strong>{formatCurrency(product.cost)}</strong></div><div><span>Profit</span><strong className="green-text">{formatCurrency(product.profit)}</strong></div></div><div className="product-card-footer"><span><Clock3 size={14} /> {Math.floor(product.minutes / 60)}h {product.minutes % 60}m</span><button className="text-button" onClick={() => goTo('Calculator')}>Open <ArrowRight size={14} /></button></div></div></motion.article>
+  return <motion.article layout whileHover={{ y: -5 }} className="product-card"><div className="product-image-wrap"><img src={product.image} alt="" onError={(event) => { event.currentTarget.style.display = 'none' }} /><span className="product-category">{product.category}</span><button className="product-menu-button" onClick={(event) => { event.stopPropagation(); setMenuOpen(!menuOpen) }}><MoreHorizontal size={17} /></button>{menuOpen && <div className="row-menu product-menu" onClick={(event) => event.stopPropagation()}><button onClick={() => { setMenuOpen(false); goTo('Calculator') }}><Pencil size={14} /> Edit in studio</button><button onClick={() => { setMenuOpen(false); void onDuplicate(product) }}><Copy size={14} /> Duplicate</button><button onClick={() => { setMenuOpen(false); void onDelete(product.id) }} className="danger-text"><Trash2 size={14} /> Delete</button></div>}</div><div className="product-card-body"><div className="product-name-row"><h3>{product.name}</h3><span className="margin-pill">{product.margin}%</span></div><p>{product.description}</p><div className="product-numbers"><div><span>Price</span><strong>{formatCurrency(product.price)}</strong></div><div><span>Cost</span><strong>{formatCurrency(product.cost)}</strong></div><div><span>Profit</span><strong className="green-text">{formatCurrency(product.profit)}</strong></div></div><div className="product-card-footer"><span><Clock3 size={14} /> {Math.floor(product.minutes / 60)}h {product.minutes % 60}m</span><button className="text-button" onClick={() => goTo('Calculator')}>Open <ArrowRight size={14} /></button></div></div></motion.article>
 }
 
 function CalculatorPage({ calculator, updateCalculator, materialTotal, laborTotal, otherTotal, baseCost, calculatorTotals, addMaterial, removeMaterial, patchMaterial, addCost, removeCost, patchCost, saveCalculator, showSaved }: { calculator: CalculatorState; updateCalculator: (patch: Partial<CalculatorState>) => void; materialTotal: number; laborTotal: number; otherTotal: number; baseCost: number; calculatorTotals: { totalCost: number; minimumPrice: number; recommendedPrice: number; sellingPrice: number; profit: number; margin: number }; addMaterial: () => void; removeMaterial: (id: string) => void; patchMaterial: (id: string, patch: Partial<Material>) => void; addCost: () => void; removeCost: (id: string) => void; patchCost: (id: string, patch: Partial<OtherCost>) => void; saveCalculator: () => void; showSaved: (message: string) => void }) {
@@ -587,9 +643,18 @@ function CalculatorPage({ calculator, updateCalculator, materialTotal, laborTota
 
 function PriceLadderRow({ label, detail, value, tone, active }: { label: string; detail: string; value: number; tone: string; active?: boolean }) { return <div className={`price-ladder-row ${active ? 'active' : ''}`}><div className={`ladder-dot ladder-${tone}`} /><div><strong>{label}</strong><span>{detail}</span></div><b>{formatCurrency(value)}</b></div> }
 
-function ReportsPage({ income, expenses }: { income: number; expenses: number }) {
-  const [period, setPeriod] = useState('Monthly')
-  return <div className="page"><PageHeader eyebrow="Patterns, not paperwork" title="Reports" description="See what is working, and where to make your next move." action={<Button variant="secondary" icon={Download}>Export report</Button>} /><motion.div variants={fadeUp} className="report-controls"><div className="segmented report-periods">{['Daily', 'Weekly', 'Monthly', 'Yearly'].map((item) => <button key={item} className={period === item ? 'selected' : ''} onClick={() => setPeriod(item)}>{item}</button>)}</div><button className="date-control"><CalendarDays size={15} /> Apr 1 — Apr 17 <ChevronDown size={14} /></button></motion.div><div className="report-metric-grid"><ReportMetric label="Revenue" value={income} trend="12.8%" tone="blue" /><ReportMetric label="Expenses" value={expenses} trend="4.6%" tone="red" /><ReportMetric label="Net profit" value={income - expenses} trend="18.4%" tone="green" /><ReportMetric label="Profit margin" value={Math.round((income - expenses) / income * 100)} trend="3.2 pts" tone="purple" suffix="%" /></div><div className="content-grid reports-grid"><motion.section variants={fadeUp} className="panel report-chart-panel"><div className="panel-head"><div><div className="panel-kicker">Revenue & expense</div><h2>Healthy separation</h2><span className="panel-subtitle">{period} performance</span></div><div className="performance-legend"><span><i className="legend-dot legend-income" />Revenue</span><span><i className="legend-dot legend-expense" />Expenses</span></div></div><div className="chart-wrap report-chart"><ResponsiveContainer width="100%" height="100%"><BarChart data={chartData} barGap={6} margin={{ top: 10, right: 5, left: -14, bottom: 0 }}><CartesianGrid vertical={false} stroke="#27303b" strokeDasharray="3 5" /><XAxis dataKey="name" tick={{ fill: '#7f8a99', fontSize: 11 }} axisLine={false} tickLine={false} /><YAxis tick={{ fill: '#7f8a99', fontSize: 10 }} axisLine={false} tickLine={false} tickFormatter={(v) => `${v / 1000}k`} /><Tooltip content={<ChartTooltip />} /><Bar dataKey="income" name="Revenue" fill="#6da7ff" radius={[5, 5, 0, 0]} animationDuration={900} /><Bar dataKey="expense" name="Expenses" fill="#ee6b7a" radius={[5, 5, 0, 0]} animationDuration={1000} /></BarChart></ResponsiveContainer></div></motion.section><motion.section variants={fadeUp} className="panel breakdown-panel"><div className="panel-kicker">Where it goes</div><h2>Expense mix</h2><div className="donut-wrap"><ResponsiveContainer width="100%" height="100%"><PieChart><Pie data={expenseBreakdown} dataKey="value" nameKey="name" innerRadius={62} outerRadius={86} paddingAngle={3} stroke="none" animationDuration={900}>{expenseBreakdown.map((entry) => <Cell key={entry.name} fill={entry.color} />)}</Pie></PieChart></ResponsiveContainer><div className="donut-center"><strong>100%</strong><span>this month</span></div></div><div className="breakdown-list">{expenseBreakdown.map((item) => <div key={item.name}><span><i style={{ background: item.color }} />{item.name}</span><strong>{item.value}%</strong></div>)}</div></motion.section></div><motion.section variants={fadeUp} className="panel report-insight"><div className="insight-icon"><Sparkles size={18} /></div><div><div className="panel-kicker">A small observation</div><h2>Materials are your biggest lever.</h2><p>They account for 42% of expenses, but your top products still hold a healthy 59% average margin. Wholesale yarn could add roughly <b>Rs. 3,400</b> back to your month.</p></div><button className="text-button">Explore products <ArrowRight size={15} /></button></motion.section></div>
+function ReportsPage({ transactions, products, dateRange, setDateRange }: { transactions: Transaction[]; products: Product[]; dateRange: DateRange; setDateRange: (range: DateRange) => void }) {
+  const [period, setPeriod] = useState('All time')
+  const scopedTransactions = filterTransactions(transactions, dateRange)
+  const reportData = dailyPerformance(transactions, dateRange)
+  const breakdown = expenseBreakdown(transactions, dateRange)
+  const productData = productProfitData(products)
+  const reportIncome = sumTransactions(scopedTransactions, 'income')
+  const reportExpenses = sumTransactions(scopedTransactions, 'expense')
+  const reportProfit = reportIncome - reportExpenses
+  const margin = reportIncome ? Math.round((reportProfit / reportIncome) * 100) : 0
+  const periodMap: Record<string, string> = { Daily: 'Today', Weekly: 'This week', Monthly: 'This month', Yearly: 'This year', 'All time': 'All time' }
+  return <div className="page"><PageHeader eyebrow="Patterns, not paperwork" title="Reports" description="See what is working, and where to make your next move." action={<Button variant="secondary" icon={Download}>Export report</Button>} /><motion.div variants={fadeUp} className="report-controls"><div className="segmented report-periods">{['Daily', 'Weekly', 'Monthly', 'Yearly', 'All time'].map((item) => <button key={item} className={period === item ? 'selected' : ''} onClick={() => { setPeriod(item); setDateRange(presetDateRange(periodMap[item])) }}>{item}</button>)}</div><DateRangePicker value={dateRange} onChange={(range) => { setDateRange(range); setPeriod('Custom') }} /></motion.div><div className="report-metric-grid"><ReportMetric label="Revenue" value={reportIncome} trend={dateRangeLabel(dateRange)} tone="blue" /><ReportMetric label="Expenses" value={reportExpenses} trend={dateRangeLabel(dateRange)} tone="red" /><ReportMetric label="Net profit" value={reportProfit} trend={dateRangeLabel(dateRange)} tone="green" /><ReportMetric label="Profit margin" value={margin} trend={reportIncome ? 'Based on revenue' : 'No revenue yet'} tone="purple" suffix="%" /></div><div className="content-grid reports-grid"><motion.section variants={fadeUp} className="panel report-chart-panel"><div className="panel-head"><div><div className="panel-kicker">Revenue & expense</div><h2>Healthy separation</h2><span className="panel-subtitle">{period} · {dateRangeLabel(dateRange)}</span></div><div className="performance-legend"><span><i className="legend-dot legend-income" />Revenue</span><span><i className="legend-dot legend-expense" />Expenses</span></div></div><div className="chart-wrap report-chart">{reportData.length ? <ResponsiveContainer width="100%" height="100%"><BarChart data={reportData} barGap={6} margin={{ top: 10, right: 5, left: -14, bottom: 0 }}><CartesianGrid vertical={false} stroke="#27303b" strokeDasharray="3 5" /><XAxis dataKey="name" tick={{ fill: '#7f8a99', fontSize: 11 }} axisLine={false} tickLine={false} /><YAxis tick={{ fill: '#7f8a99', fontSize: 10 }} axisLine={false} tickLine={false} tickFormatter={(v) => `${v / 1000}k`} /><Tooltip content={<ChartTooltip />} /><Bar dataKey="income" name="Revenue" fill="#6da7ff" radius={[5, 5, 0, 0]} animationDuration={900} /><Bar dataKey="expense" name="Expenses" fill="#ee6b7a" radius={[5, 5, 0, 0]} animationDuration={1000} /></BarChart></ResponsiveContainer> : <ChartEmpty message="Add income or expenses to see your report." />}</div></motion.section><motion.section variants={fadeUp} className="panel breakdown-panel"><div className="panel-kicker">Where it goes</div><h2>Expense mix</h2>{breakdown.length ? <><div className="donut-wrap"><ResponsiveContainer width="100%" height="100%"><PieChart><Pie data={breakdown} dataKey="value" nameKey="name" innerRadius={62} outerRadius={86} paddingAngle={3} stroke="none" animationDuration={900}>{breakdown.map((entry) => <Cell key={entry.name} fill={entry.color} />)}</Pie></PieChart></ResponsiveContainer><div className="donut-center"><strong>{formatCurrency(reportExpenses)}</strong><span>{dateRangeLabel(dateRange)}</span></div></div><div className="breakdown-list">{breakdown.map((item) => <div key={item.name}><span><i style={{ background: item.color }} />{item.name}</span><strong>{item.value}%</strong></div>)}</div></> : <ChartEmpty message="No expenses in this date range." />}</motion.section><motion.section variants={fadeUp} className="panel product-profit-panel"><div className="panel-kicker">Product performance</div><h2>Profit by product</h2>{productData.length ? <div className="chart-wrap product-profit-chart"><ResponsiveContainer width="100%" height="100%"><BarChart data={productData} layout="vertical" margin={{ top: 5, right: 18, left: 8, bottom: 5 }}><CartesianGrid horizontal={false} stroke="#27303b" strokeDasharray="3 5" /><XAxis type="number" tick={{ fill: '#7f8a99', fontSize: 10 }} axisLine={false} tickLine={false} tickFormatter={(v) => `${v / 1000}k`} /><YAxis type="category" dataKey="name" width={105} tick={{ fill: '#8b97a1', fontSize: 10 }} axisLine={false} tickLine={false} /><Tooltip content={<ChartTooltip />} /><Bar dataKey="profit" name="Profit" fill="#64d6b5" radius={[0, 5, 5, 0]} animationDuration={900} /></BarChart></ResponsiveContainer></div> : <ChartEmpty message="Create a product to see profit by product." />}</motion.section></div><motion.section variants={fadeUp} className="panel report-insight"><div className="insight-icon"><Sparkles size={18} /></div><div><div className="panel-kicker">A small observation</div><h2>{breakdown[0] ? `${breakdown[0].name} is your biggest expense.` : 'Your next insight will appear here.'}</h2><p>{breakdown[0] ? `${breakdown[0].name} accounts for ${breakdown[0].value}% of expenses in ${dateRangeLabel(dateRange)}. ${productData[0] ? `${productData[0].name} currently leads product profit at ${formatCurrency(productData[0].profit)} per item.` : 'Add products to compare their profitability.'}` : 'Add transactions and products to turn this space into a useful business note.'}</p></div><button className="text-button">Explore products <ArrowRight size={15} /></button></motion.section></div>
 }
 
 function ReportMetric({ label, value, trend, tone, suffix = '' }: { label: string; value: number; trend: string; tone: string; suffix?: string }) { return <motion.div variants={fadeUp} className={`report-metric report-${tone}`}><span>{label}</span><strong>{suffix === '%' ? `${value}%` : formatCompactCurrency(value)}</strong><small><TrendingUp size={13} /> {trend} <em>vs last period</em></small></motion.div> }
@@ -597,16 +662,14 @@ function ReportMetric({ label, value, trend, tone, suffix = '' }: { label: strin
 function TimelinePage({ transactions, onDelete }: { transactions: Transaction[]; onDelete: (id: string) => void }) {
   const [query, setQuery] = useState('')
   const visible = transactions.filter((item) => `${item.description} ${item.category}`.toLowerCase().includes(query.toLowerCase()))
-  const grouped = visible.reduce<Record<string, Transaction[]>>((groups, item) => { const date = item.date === '2025-04-17' ? 'Today' : item.date === '2025-04-16' ? 'Yesterday' : 'Earlier this week'; (groups[date] ||= []).push(item); return groups }, {})
+  const today = new Date().toISOString().slice(0, 10)
+  const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10)
+  const grouped = visible.reduce<Record<string, Transaction[]>>((groups, item) => { const date = item.date === today ? 'Today' : item.date === yesterday ? 'Yesterday' : formatDate(item.date); (groups[date] ||= []).push(item); return groups }, {})
   return <div className="page"><PageHeader eyebrow="The full picture" title="Transactions" description="A living timeline of everything moving through your studio." action={<Button variant="secondary" icon={Download}>Export CSV</Button>} /><motion.div variants={fadeUp} className="timeline-toolbar"><div className="search-control"><Search size={16} /><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search your timeline..." /></div><div className="chip-row"><button className="filter-chip selected">All</button><button className="filter-chip"><ArrowDownLeft size={13} /> Income</button><button className="filter-chip"><ArrowUpRight size={13} /> Expenses</button></div></motion.div><motion.div variants={fadeUp} className="timeline">{Object.entries(grouped).map(([group, items]) => <div className="timeline-group" key={group}><div className="timeline-date"><span>{group}</span><i /></div>{items.map((item) => <div className="timeline-item" key={item.id}><div className={`timeline-icon ${item.type === 'income' ? 'income-icon' : 'expense-icon'}`}>{item.type === 'income' ? <ArrowDownLeft size={16} /> : <ArrowUpRight size={16} />}</div><div className="timeline-card"><div><strong>{item.description}</strong><span>{item.category} · {item.method || 'No method'} · {formatTime(`${item.date}T10:30:00`)}</span></div><strong className={item.type === 'income' ? 'income-amount' : 'expense-amount'}>{item.type === 'income' ? '+' : '−'}{formatCurrency(item.amount)}</strong><button className="icon-button small-icon" onClick={() => onDelete(item.id)}><Trash2 size={14} /></button></div></div>)}</div>)}<div className="timeline-end"><CheckCircle2 size={16} /> You’re all caught up</div></motion.div></div>
 }
 
-function SettingsPage({ showSaved }: { showSaved: (message: string) => void }) {
-  const [rate, setRate] = useState(500)
-  const [margin, setMargin] = useState(57)
-  const [notifications, setNotifications] = useState(true)
-  const [theme, setTheme] = useState('Dark')
-  return <div className="page settings-page"><PageHeader eyebrow="Your workspace" title="Settings" description="Make loom fit the way you work." action={<Button icon={Save} onClick={() => showSaved('Settings saved')}>Save changes</Button>} /><div className="settings-layout"><aside className="settings-nav"><button className="active"><Settings2 size={16} /> General</button><button><UserRound size={16} /> Profile</button><button><ShieldCheck size={16} /> Security</button><button><CloudUpload size={16} /> Data & exports</button></aside><div className="settings-content"><SettingSection icon={SlidersHorizontal} title="Pricing defaults" description="These are used whenever you start a new product."><SettingRow label="Hourly rate" description="The value of one hour of your craft"><div className="setting-input"><span>Rs.</span><input value={rate} onChange={(e) => setRate(Number(e.target.value.replace(/\D/g, '')))} /><span>/ hour</span></div></SettingRow><SettingRow label="Default profit margin" description="You can always change this per product"><div className="setting-range"><strong>{margin}%</strong><input type="range" min="0" max="100" value={margin} onChange={(e) => setMargin(Number(e.target.value))} /></div></SettingRow><SettingRow label="Currency" description="More currencies coming soon"><div className="setting-select">Nepalese Rupee <ChevronDown size={15} /></div></SettingRow><SettingRow label="Price rounding" description="Keep your prices easy to remember"><div className="setting-select">Nearest Rs. 50 <ChevronDown size={15} /></div></SettingRow></SettingSection><SettingSection icon={Bell} title="Notifications" description="A little signal, never noise."><SettingRow label="Weekly studio note" description="A gentle summary every Monday"><Toggle checked={notifications} onChange={setNotifications} /></SettingRow><SettingRow label="Product milestones" description="Celebrate when a product reaches its goal"><Toggle checked={true} onChange={() => undefined} /></SettingRow></SettingSection><SettingSection icon={Download} title="Your data" description="It belongs to you, always."><SettingRow label="Backup your workspace" description="Download a copy of all your data"><Button variant="secondary" icon={Download} onClick={() => showSaved('Backup prepared')}>Backup data</Button></SettingRow><SettingRow label="Export reports" description="CSV, Excel and PDF exports"><Button variant="secondary" icon={FileText} onClick={() => showSaved('Export prepared')}>View exports</Button></SettingRow></SettingSection><SettingSection icon={LogOut} title="Session" description="Keep your workspace secure."><SettingRow label="Sign out" description="End your current session on this device"><Button variant="secondary" icon={LogOut} onClick={() => { void supabase?.auth.signOut(); showSaved('Signed out securely') }}>Sign out</Button></SettingRow></SettingSection><div className="danger-zone"><div><h3>Delete workspace</h3><p>Permanently remove all studio data. This cannot be undone.</p></div><Button variant="danger" onClick={() => showSaved('For safety, deletion requires confirmation')}>Delete workspace</Button></div></div></div></div>
+function SettingsPage({ settings, updateSettings, saveSettings, showSaved }: { settings: WorkspaceSettings; updateSettings: (patch: Partial<WorkspaceSettings>) => void; saveSettings: () => Promise<void>; showSaved: (message: string) => void }) {
+  return <div className="page settings-page"><PageHeader eyebrow="Your workspace" title="Settings" description="Make loom fit the way you work." action={<Button icon={Save} onClick={() => { void saveSettings() }}>Save changes</Button>} /><div className="settings-layout"><aside className="settings-nav"><button className="active"><Settings2 size={16} /> General</button><button><UserRound size={16} /> Profile</button><button><ShieldCheck size={16} /> Security</button><button><CloudUpload size={16} /> Data & exports</button></aside><div className="settings-content"><SettingSection icon={SlidersHorizontal} title="Pricing defaults" description="These are used whenever you start a new product."><SettingRow label="Hourly rate" description="The value of one hour of your craft"><div className="setting-input"><span>Rs.</span><input value={settings.hourlyRate} onChange={(e) => updateSettings({ hourlyRate: Number(e.target.value.replace(/\D/g, '')) || 0 })} /><span>/ hour</span></div></SettingRow><SettingRow label="Default profit margin" description="You can always change this per product"><div className="setting-range"><strong>{settings.defaultMargin}%</strong><input type="range" min="0" max="100" value={settings.defaultMargin} onChange={(e) => updateSettings({ defaultMargin: Number(e.target.value) })} /></div></SettingRow><SettingRow label="Currency" description="More currencies coming soon"><div className="setting-select">Nepalese Rupee <ChevronDown size={15} /></div></SettingRow><SettingRow label="Price rounding" description="Keep your prices easy to remember"><select className="setting-select setting-select-native" value={settings.rounding} onChange={(e) => updateSettings({ rounding: e.target.value as CalculatorState['rounding'] })}><option value="exact">Exact</option><option value="10">Nearest Rs. 10</option><option value="50">Nearest Rs. 50</option><option value="100">Nearest Rs. 100</option><option value="500">Nearest Rs. 500</option><option value="1000">Nearest Rs. 1000</option></select></SettingRow></SettingSection><SettingSection icon={Bell} title="Notifications" description="A little signal, never noise."><SettingRow label="Weekly studio note" description="A gentle summary every Monday"><Toggle checked={settings.notifications} onChange={(checked) => updateSettings({ notifications: checked })} /></SettingRow><SettingRow label="Product milestones" description="Celebrate when a product reaches its goal"><Toggle checked={true} onChange={() => undefined} /></SettingRow></SettingSection><SettingSection icon={Download} title="Your data" description="It belongs to you, always."><SettingRow label="Backup your workspace" description="Download a copy of all your data"><Button variant="secondary" icon={Download} onClick={() => showSaved('Backup prepared')}>Backup data</Button></SettingRow><SettingRow label="Export reports" description="CSV, Excel and PDF exports"><Button variant="secondary" icon={FileText} onClick={() => showSaved('Export prepared')}>View exports</Button></SettingRow></SettingSection><SettingSection icon={LogOut} title="Session" description="Keep your workspace secure."><SettingRow label="Sign out" description="End your current session on this device"><Button variant="secondary" icon={LogOut} onClick={() => { void supabase?.auth.signOut(); showSaved('Signed out securely') }}>Sign out</Button></SettingRow></SettingSection><div className="danger-zone"><div><h3>Delete workspace</h3><p>Permanently remove all studio data. This cannot be undone.</p></div><Button variant="danger" onClick={() => showSaved('For safety, deletion requires confirmation')}>Delete workspace</Button></div></div></div></div>
 }
 
 function SettingSection({ icon: Icon, title, description, children }: { icon: LucideIcon; title: string; description: string; children: React.ReactNode }) { return <motion.section variants={fadeUp} className="panel setting-section"><div className="setting-section-head"><div className="setting-icon"><Icon size={17} /></div><div><h2>{title}</h2><p>{description}</p></div></div><div className="setting-rows">{children}</div></motion.section> }

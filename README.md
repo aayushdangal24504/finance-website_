@@ -8,7 +8,9 @@ A premium dark-mode React/Vite workspace for handmade businesses. It combines si
 - Income and expense capture with search, filters, duplicate/delete actions and payment methods
 - Product library with grid/list controls and reusable product cards
 - Live price studio with unlimited materials, labor controls, other costs, margin slider, price ladder, rounding and a profit simulator
-- Reports with animated revenue/expense bars, expense mix donut and an insight card
+- Reports with animated revenue/expense bars, expense mix donut, product profit chart and a live insight card
+- All charts and metric cards derive from stored transactions/products, with empty states instead of fake chart values
+- Dashboard and reports support All time, today, week, month, year, and custom date ranges
 - Transaction timeline and settings workspace
 - Dark premium UI with desktop sidebar, mobile drawer and native-feeling bottom navigation
 - Local demo mode out of the box: no credentials required

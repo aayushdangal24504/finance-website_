@@ -40,6 +40,14 @@ export interface Product {
   materials: Material[]
 }
 
+export interface WorkspaceSettings {
+  hourlyRate: number
+  defaultMargin: number
+  rounding: CalculatorState['rounding']
+  currency: string
+  notifications: boolean
+}
+
 export interface CalculatorState {
   name: string
   category: string

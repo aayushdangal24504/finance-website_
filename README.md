@@ -30,11 +30,15 @@ Production builds fail closed if Supabase variables are missing instead of showi
 
 ## Connect Supabase
 
-1. Create a Supabase project.
+1. Use an existing Supabase project or create a new one.
 2. Run [`supabase/schema.sql`](./supabase/schema.sql) in the Supabase SQL editor.
 3. Copy `.env.example` to `.env.local` and fill in `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`.
 4. In Supabase Authentication → Providers, enable Email and Google. Set the site URL and redirect URL to your deployed Vercel URL.
 5. Restart Vite. The app will show the production auth shell and a persistent Supabase session.
+
+### Sharing a Supabase project with another app
+
+Loom is namespaced to avoid collisions with existing tables. Its tables are prefixed with `loom_` (`loom_transactions`, `loom_products`, `loom_categories`, etc.) and its storage bucket is `loom_receipts`. It does not use or modify an existing `items` or `categories` table. Both apps can safely share Supabase Auth while RLS keeps each user's Loom data isolated.
 
 Receipt images should be uploaded under the authenticated user's folder in the private `receipts` bucket, for example `${user.id}/${receiptId}.jpg`. The storage policies in the schema enforce that folder boundary.
 

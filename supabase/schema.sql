@@ -2,7 +2,7 @@
 -- Run this in the Supabase SQL editor. All business records are tenant-scoped by auth.uid().
 create extension if not exists pgcrypto;
 
-create table if not exists public.profiles (
+create table if not exists public.loom_profiles (
   id uuid primary key references auth.users(id) on delete cascade,
   full_name text,
   workspace_name text not null default 'My studio',
@@ -11,7 +11,7 @@ create table if not exists public.profiles (
   updated_at timestamptz not null default now()
 );
 
-create table if not exists public.categories (
+create table if not exists public.loom_categories (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
   name text not null,
@@ -21,7 +21,7 @@ create table if not exists public.categories (
   unique (user_id, name, kind)
 );
 
-create table if not exists public.settings (
+create table if not exists public.loom_settings (
   user_id uuid primary key references auth.users(id) on delete cascade,
   hourly_rate numeric(12,2) not null default 500,
   default_margin numeric(5,2) not null default 57,
@@ -32,12 +32,12 @@ create table if not exists public.settings (
   updated_at timestamptz not null default now()
 );
 
-create table if not exists public.transactions (
+create table if not exists public.loom_transactions (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
   type text not null check (type in ('income', 'expense')),
   amount numeric(14,2) not null check (amount >= 0),
-  category_id uuid references public.categories(id) on delete set null,
+  category_id uuid references public.loom_categories(id) on delete set null,
   category_name text,
   description text not null,
   transaction_date date not null default current_date,
@@ -47,10 +47,10 @@ create table if not exists public.transactions (
   updated_at timestamptz not null default now()
 );
 
-create table if not exists public.products (
+create table if not exists public.loom_products (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
-  category_id uuid references public.categories(id) on delete set null,
+  category_id uuid references public.loom_categories(id) on delete set null,
   category_name text,
   name text not null,
   description text,
@@ -66,12 +66,12 @@ create table if not exists public.products (
   updated_at timestamptz not null default now()
 );
 
-alter table public.products add column if not exists category_name text;
+alter table public.loom_products add column if not exists category_name text;
 
-create table if not exists public.product_materials (
+create table if not exists public.loom_product_materials (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
-  product_id uuid not null references public.products(id) on delete cascade,
+  product_id uuid not null references public.loom_products(id) on delete cascade,
   name text not null,
   quantity text,
   cost numeric(14,2) not null default 0 check (cost >= 0),
@@ -79,10 +79,10 @@ create table if not exists public.product_materials (
   created_at timestamptz not null default now()
 );
 
-create table if not exists public.receipts (
+create table if not exists public.loom_receipts (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
-  transaction_id uuid references public.transactions(id) on delete cascade,
+  transaction_id uuid references public.loom_transactions(id) on delete cascade,
   storage_path text not null,
   file_name text not null,
   mime_type text,
@@ -90,7 +90,7 @@ create table if not exists public.receipts (
   created_at timestamptz not null default now()
 );
 
-create table if not exists public.activity_logs (
+create table if not exists public.loom_activity_logs (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
   action text not null,
@@ -101,68 +101,68 @@ create table if not exists public.activity_logs (
 );
 
 -- Helpful indexes for the dashboard and timeline.
-create index if not exists transactions_user_date_idx on public.transactions(user_id, transaction_date desc);
-create index if not exists transactions_user_type_idx on public.transactions(user_id, type);
-create index if not exists products_user_created_idx on public.products(user_id, created_at desc);
-create index if not exists product_materials_product_idx on public.product_materials(product_id, sort_order);
-create index if not exists activity_logs_user_created_idx on public.activity_logs(user_id, created_at desc);
+create index if not exists loom_transactions_user_date_idx on public.loom_transactions(user_id, transaction_date desc);
+create index if not exists loom_transactions_user_type_idx on public.loom_transactions(user_id, type);
+create index if not exists loom_products_user_created_idx on public.loom_products(user_id, created_at desc);
+create index if not exists loom_product_materials_product_idx on public.loom_product_materials(product_id, sort_order);
+create index if not exists loom_activity_logs_user_created_idx on public.loom_activity_logs(user_id, created_at desc);
 
 -- Keep updated_at server managed.
-create or replace function public.set_updated_at() returns trigger language plpgsql as $$
+create or replace function public.loom_set_updated_at() returns trigger language plpgsql as $$
 begin new.updated_at = now(); return new; end; $$;
 
-drop trigger if exists profiles_updated_at on public.profiles;
-create trigger profiles_updated_at before update on public.profiles for each row execute procedure public.set_updated_at();
-drop trigger if exists settings_updated_at on public.settings;
-create trigger settings_updated_at before update on public.settings for each row execute procedure public.set_updated_at();
-drop trigger if exists transactions_updated_at on public.transactions;
-create trigger transactions_updated_at before update on public.transactions for each row execute procedure public.set_updated_at();
-drop trigger if exists products_updated_at on public.products;
-create trigger products_updated_at before update on public.products for each row execute procedure public.set_updated_at();
+drop trigger if exists loom_profiles_updated_at on public.loom_profiles;
+create trigger loom_profiles_updated_at before update on public.loom_profiles for each row execute procedure public.loom_set_updated_at();
+drop trigger if exists loom_settings_updated_at on public.loom_settings;
+create trigger loom_settings_updated_at before update on public.loom_settings for each row execute procedure public.loom_set_updated_at();
+drop trigger if exists loom_transactions_updated_at on public.loom_transactions;
+create trigger loom_transactions_updated_at before update on public.loom_transactions for each row execute procedure public.loom_set_updated_at();
+drop trigger if exists loom_products_updated_at on public.loom_products;
+create trigger loom_products_updated_at before update on public.loom_products for each row execute procedure public.loom_set_updated_at();
 
 -- Provision defaults when a user signs up.
-create or replace function public.handle_new_user() returns trigger language plpgsql security definer set search_path = public as $$
+create or replace function public.loom_handle_new_user() returns trigger language plpgsql security definer set search_path = public as $$
 begin
-  insert into public.profiles (id, full_name) values (new.id, coalesce(new.raw_user_meta_data->>'full_name', new.email));
-  insert into public.settings (user_id) values (new.id);
+  insert into public.loom_profiles (id, full_name) values (new.id, coalesce(new.raw_user_meta_data->>'full_name', new.email));
+  insert into public.loom_settings (user_id) values (new.id);
   return new;
 end; $$;
 
-drop trigger if exists on_auth_user_created on auth.users;
-create trigger on_auth_user_created after insert on auth.users for each row execute procedure public.handle_new_user();
+drop trigger if exists loom_on_auth_user_created on auth.users;
+create trigger loom_on_auth_user_created after insert on auth.users for each row execute procedure public.loom_handle_new_user();
 
 -- RLS: every row is isolated to the signed-in user.
-alter table public.profiles enable row level security;
-alter table public.categories enable row level security;
-alter table public.settings enable row level security;
-alter table public.transactions enable row level security;
-alter table public.products enable row level security;
-alter table public.product_materials enable row level security;
-alter table public.receipts enable row level security;
-alter table public.activity_logs enable row level security;
+alter table public.loom_profiles enable row level security;
+alter table public.loom_categories enable row level security;
+alter table public.loom_settings enable row level security;
+alter table public.loom_transactions enable row level security;
+alter table public.loom_products enable row level security;
+alter table public.loom_product_materials enable row level security;
+alter table public.loom_receipts enable row level security;
+alter table public.loom_activity_logs enable row level security;
 
-drop policy if exists profiles_owner on public.profiles;
-create policy profiles_owner on public.profiles for all using (id = auth.uid()) with check (id = auth.uid());
-drop policy if exists categories_owner on public.categories;
-create policy categories_owner on public.categories for all using (user_id = auth.uid()) with check (user_id = auth.uid());
-drop policy if exists settings_owner on public.settings;
-create policy settings_owner on public.settings for all using (user_id = auth.uid()) with check (user_id = auth.uid());
-drop policy if exists transactions_owner on public.transactions;
-create policy transactions_owner on public.transactions for all using (user_id = auth.uid()) with check (user_id = auth.uid());
-drop policy if exists products_owner on public.products;
-create policy products_owner on public.products for all using (user_id = auth.uid()) with check (user_id = auth.uid());
-drop policy if exists product_materials_owner on public.product_materials;
-create policy product_materials_owner on public.product_materials for all using (user_id = auth.uid()) with check (user_id = auth.uid());
-drop policy if exists receipts_owner on public.receipts;
-create policy receipts_owner on public.receipts for all using (user_id = auth.uid()) with check (user_id = auth.uid());
-drop policy if exists activity_logs_owner on public.activity_logs;
-create policy activity_logs_owner on public.activity_logs for all using (user_id = auth.uid()) with check (user_id = auth.uid());
+drop policy if exists loom_profiles_owner on public.loom_profiles;
+create policy loom_profiles_owner on public.loom_profiles for all using (id = auth.uid()) with check (id = auth.uid());
+drop policy if exists loom_categories_owner on public.loom_categories;
+create policy loom_categories_owner on public.loom_categories for all using (user_id = auth.uid()) with check (user_id = auth.uid());
+drop policy if exists loom_settings_owner on public.loom_settings;
+create policy loom_settings_owner on public.loom_settings for all using (user_id = auth.uid()) with check (user_id = auth.uid());
+drop policy if exists loom_transactions_owner on public.loom_transactions;
+create policy loom_transactions_owner on public.loom_transactions for all using (user_id = auth.uid()) with check (user_id = auth.uid());
+drop policy if exists loom_products_owner on public.loom_products;
+create policy loom_products_owner on public.loom_products for all using (user_id = auth.uid()) with check (user_id = auth.uid());
+drop policy if exists loom_product_materials_owner on public.loom_product_materials;
+create policy loom_product_materials_owner on public.loom_product_materials for all using (user_id = auth.uid()) with check (user_id = auth.uid());
+drop policy if exists loom_receipts_owner on public.loom_receipts;
+create policy loom_receipts_owner on public.loom_receipts for all using (user_id = auth.uid()) with check (user_id = auth.uid());
+drop policy if exists loom_activity_logs_owner on public.loom_activity_logs;
+create policy loom_activity_logs_owner on public.loom_activity_logs for all using (user_id = auth.uid()) with check (user_id = auth.uid());
 
 -- Storage setup for receipt images. Upload paths should be `${auth.uid()}/...`.
-insert into storage.buckets (id, name, public) values ('receipts', 'receipts', false) on conflict (id) do nothing;
-drop policy if exists receipts_storage_read on storage.objects;
-create policy receipts_storage_read on storage.objects for select to authenticated using (bucket_id = 'receipts' and (storage.foldername(name))[1] = auth.uid()::text);
-drop policy if exists receipts_storage_insert on storage.objects;
-create policy receipts_storage_insert on storage.objects for insert to authenticated with check (bucket_id = 'receipts' and (storage.foldername(name))[1] = auth.uid()::text);
-drop policy if exists receipts_storage_delete on storage.objects;
-create policy receipts_storage_delete on storage.objects for delete to authenticated using (bucket_id = 'receipts' and (storage.foldername(name))[1] = auth.uid()::text);
+insert into storage.buckets (id, name, public) values ('loom_receipts', 'loom_receipts', false) on conflict (id) do nothing;
+drop policy if exists loom_receipts_storage_read on storage.objects;
+create policy loom_receipts_storage_read on storage.objects for select to authenticated using (bucket_id = 'loom_receipts' and (storage.foldername(name))[1] = auth.uid()::text);
+drop policy if exists loom_receipts_storage_insert on storage.objects;
+create policy loom_receipts_storage_insert on storage.objects for insert to authenticated with check (bucket_id = 'loom_receipts' and (storage.foldername(name))[1] = auth.uid()::text);
+drop policy if exists loom_receipts_storage_delete on storage.objects;
+create policy loom_receipts_storage_delete on storage.objects for delete to authenticated using (bucket_id = 'loom_receipts' and (storage.foldername(name))[1] = auth.uid()::text);
